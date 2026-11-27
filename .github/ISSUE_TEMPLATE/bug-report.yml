@@ -1,0 +1,32 @@
+name: Report a bug
+description: Tell us what did not work in macAndroidMount.
+body:
+  - type: markdown
+    attributes:
+      value: Please remove personal file names, device serial numbers, and other private details from reports and screenshots.
+  - type: input
+    id: versions
+    attributes:
+      label: App and macOS versions
+      placeholder: "For example: macAndroidMount 0.3.47, macOS 15.7"
+    validations:
+      required: true
+  - type: input
+    id: device
+    attributes:
+      label: Device model
+      description: The phone, tablet, or camera model. Do not include the serial number.
+  - type: textarea
+    id: result
+    attributes:
+      label: What happened?
+      description: Include any Finder error and what you expected instead.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: How can we reproduce it?
+      description: List what you did before the problem occurred.
+    validations:
+      required: true
