@@ -1,0 +1,17 @@
+name: Request a feature
+description: Suggest an improvement to macAndroidMount.
+body:
+  - type: textarea
+    id: workflow
+    attributes:
+      label: What are you trying to do?
+      description: Describe the task and where you get stuck.
+    validations:
+      required: true
+  - type: textarea
+    id: improvement
+    attributes:
+      label: What would make it easier?
+      description: Describe the change you would like to see, with an example if useful.
+    validations:
+      required: true
