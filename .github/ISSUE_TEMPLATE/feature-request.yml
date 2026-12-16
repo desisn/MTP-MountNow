@@ -1,5 +1,5 @@
 name: Request a feature
-description: Suggest an improvement to macAndroidMount.
+description: Suggest an improvement to MTP MountNow.
 body:
   - type: textarea
     id: workflow
