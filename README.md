@@ -2,7 +2,7 @@
 
 Your Android phone appears as a drive in Finder. Browse photo thumbnails, press **Space** to preview a file, or drag files between your phone and Mac.
 
-**[Download MTP MountNow for Mac](https://github.com/desisn/MTP-MountNow/releases/latest/download/MTP-MountNow.zip)** · [Website and help](https://desisn.com/mtp-mountnow/)
+**[Download MTP MountNow for Mac](https://github.com/desisn/MTP-MountNow/releases/latest/download/MTP-MountNow.dmg)** · [Website and help](https://desisn.com/mtp-mountnow/)
 
 Try it free for 30 days. This test version doesn’t accept paid keys.
 
@@ -19,7 +19,7 @@ Try it free for 30 days. This test version doesn’t accept paid keys.
 
 ## Get started
 
-1. Open the ZIP. Drag **MTP MountNow Test** to **Applications** and open it.
+1. Open the DMG. Drag **MTP MountNow Test** to **Applications**, then open it from there.
 2. Connect your phone by USB. Unlock it and choose **File Transfer**. Tap **Allow** if asked.
 3. In **Finder**, click your phone under **Locations**.
 
