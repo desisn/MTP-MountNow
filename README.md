@@ -24,3 +24,9 @@ Try it free for 30 days. This test version doesn’t accept paid keys.
 3. In **Finder**, click your phone under **Locations**.
 
 [Report a bug](https://github.com/desisn/MTP-MountNow/issues/new?template=bug-report.yml) · [Request a feature](https://github.com/desisn/MTP-MountNow/issues/new?template=feature-request.yml)
+
+## Open source
+
+MTP MountNow Test uses modified libmtp-ng (LGPL 2.1). [License and notices](https://github.com/desisn/MTP-MountNow/releases/download/v0.3.59/OPEN-SOURCE.txt).
+
+Source and relinking files: [0.3.59](https://github.com/desisn/MTP-MountNow/releases/download/v0.3.59/MTP-MountNow-Test-0.3.59-LGPL-arm64.zip) · [0.3.58](https://github.com/desisn/MTP-MountNow/releases/download/v0.3.59/MTP-MountNow-Test-0.3.58-LGPL-arm64.zip) · [Checksums](https://github.com/desisn/MTP-MountNow/releases/download/v0.3.59/SHA256SUMS)
