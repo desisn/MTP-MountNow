@@ -1,0 +1,148 @@
+name: Sync download from desisn.com
+on:
+  schedule:
+    - cron: '13,43 * * * *'
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: [.github/workflows/mirror.yml]
+
+permissions: {}
+concurrency: mountnow-release
+
+jobs:
+  check:
+    if: github.repository == 'desisn/MTP-MountNow' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.site.outputs.version }}
+      previous: ${{ steps.site.outputs.previous }}
+      digest: ${{ steps.site.outputs.digest }}
+    steps:
+      - name: Compare the public download button with the latest release
+        id: site
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl -fsS --retry 2 --max-time 30 https://desisn.com/mtp-mountnow/en/ -o page.html
+          gh api "repos/$GITHUB_REPOSITORY/releases/latest" > latest.json
+          node <<'JS'
+          const fs = require('node:fs');
+          const latest = require('./latest.json');
+          const html = fs.readFileSync('page.html', 'utf8');
+          const buttons = [...html.matchAll(/<a\b[^>]*\bclass="[^"]*\btry-trial\b[^"]*"[^>]*>/g)];
+          const match = buttons[0]?.[0].match(/\bhref="\/mtp-mountnow\/download\/MTP-MountNow-Test-(\d+\.\d+\.\d+)-arm64\.zip"/);
+          if (buttons.length !== 1 || !match) throw Error('Review the public trial download format');
+          const version = match[1];
+          const previous = latest.tag_name;
+          const digest = latest.assets.find(a => a.name === 'MTP-MountNow.zip')?.digest;
+          if (!/^v\d+\.\d+\.\d+$/.test(previous) || !/^sha256:[a-f0-9]{64}$/.test(digest))
+            throw Error('Unexpected GitHub release or missing ZIP');
+          const parts = v => v.split('.').map(Number);
+          const current = parts(previous.slice(1));
+          const change = parts(version).map((v,i) => v - current[i]).find(n => n !== 0) || 0;
+          console.log('Website: ' + version + ', GitHub: ' + previous);
+          if (change < 0) throw Error('Refusing to downgrade the GitHub release');
+          if (!change && process.env.GITHUB_EVENT_NAME === 'schedule') {
+            console.log('Already up to date.');
+          } else {
+            fs.appendFileSync(process.env.GITHUB_OUTPUT, 'version=' + version + '\nprevious=' + previous + '\ndigest=' + digest + '\n');
+          }
+          JS
+
+  verify:
+    needs: check
+    if: needs.check.outputs.version != ''
+    runs-on: macos-15
+    timeout-minutes: 10
+    outputs:
+      sha: ${{ steps.validate.outputs.sha }}
+    steps:
+      - name: Check the Mac app without running it
+        id: validate
+        env:
+          VERSION: ${{ needs.check.outputs.version }}
+          PREVIOUS: ${{ needs.check.outputs.previous }}
+          DIGEST: ${{ needs.check.outputs.digest }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl -fsS --retry 2 --max-time 90 --max-filesize 104857600 "https://desisn.com/mtp-mountnow/download/MTP-MountNow-Test-$VERSION-arm64.zip" -o trial.zip
+          sha=$(shasum -a 256 trial.zip | cut -d' ' -f1)
+          ditto -x -k trial.zip unpacked
+          app="unpacked/MTP MountNow Test.app"
+          test "$(ls -A unpacked)" = 'MTP MountNow Test.app'
+          test ! -L "$app"
+          requirement='anchor apple generic and certificate leaf[subject.OU] = "KF5J95ZBAP" and certificate leaf[field.1.2.840.113635.100.6.1.13] exists'
+          codesign --verify --deep --strict -R="$requirement" "$app"
+          codesign --verify --strict -R="$requirement" "$app/Contents/Helpers/mtp-webdav"
+          xcrun stapler validate "$app"
+          info="$app/Contents/Info.plist"
+          test "$(plutil -extract CFBundleIdentifier raw "$info")" = local.mtp-mac.app.pair-test
+          test "$(plutil -extract CFBundleShortVersionString raw "$info")" = "$VERSION"
+          test "$(plutil -extract MountNowLicenseMode raw "$info")" = test
+          test "$(plutil -extract MountNowLicenseAPI raw "$info")" = https://license.desisn.com/beta
+          test "$(lipo -archs "$app/Contents/MacOS/MTP MountNow Test")" = arm64
+          if [[ "v$VERSION" == "$PREVIOUS" ]]; then
+            test "sha256:$sha" = "$DIGEST"
+            echo "Verified current release v$VERSION. No changes needed."
+          else
+            echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          fi
+
+  publish:
+    needs: [check, verify]
+    if: needs.verify.outputs.sha != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.check.outputs.version }}
+      SHA: ${{ needs.verify.outputs.sha }}
+    steps:
+      - name: Fetch the verified bytes on a clean runner
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl -fsS --retry 2 --max-time 90 --max-filesize 104857600 "https://desisn.com/mtp-mountnow/download/MTP-MountNow-Test-$VERSION-arm64.zip" -o MTP-MountNow.zip
+          echo "$SHA  MTP-MountNow.zip" | sha256sum --check
+      - name: Publish only after GitHub confirms the uploaded checksum
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          PREVIOUS: ${{ needs.check.outputs.previous }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag="v$VERSION"
+          title="MTP MountNow $VERSION · Free 30-day trial"
+          notes="**[Download MTP MountNow for Mac](https://github.com/$GH_REPO/releases/download/$tag/MTP-MountNow.zip)**
+
+          This test version doesn’t accept paid keys. [Setup and help](https://desisn.com/mtp-mountnow/)"
+          test "$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name)" = "$PREVIOUS"
+          if ! gh release view "$tag" --json databaseId >/dev/null 2>&1; then
+            gh release create "$tag" --draft --target "$GITHUB_SHA" --title "$title" --notes "$notes"
+          fi
+          # A transient upload failure may have left our own draft behind.
+          id=$(gh release view "$tag" --json databaseId --jq .databaseId)
+          api="repos/$GH_REPO/releases/$id"
+          gh api "$api" > draft.json
+          jq -e --arg tag "$tag" --arg commit "$GITHUB_SHA" '
+            .draft and .author.login == "github-actions[bot]" and
+            .tag_name == $tag and .target_commitish == $commit' draft.json
+          if jq -e '.assets | length == 0' draft.json; then
+            gh release upload "$tag" MTP-MountNow.zip
+          fi
+          gh api "$api" | jq -e --arg hash "sha256:$SHA" '
+            .draft and (.assets | length == 1) and .assets[0].name == "MTP-MountNow.zip" and
+            .assets[0].digest == $hash'
+          test "$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name)" = "$PREVIOUS"
+          gh release edit "$tag" --draft=false --latest
+          curl -fsSL --retry 3 --max-time 90 "https://github.com/$GH_REPO/releases/latest/download/MTP-MountNow.zip" -o published.zip
+          cmp published.zip MTP-MountNow.zip
