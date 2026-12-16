@@ -1,16 +1,15 @@
 name: Sync download from desisn.com
 on:
-  schedule:
-    - cron: '37 4 * * *'
   workflow_dispatch:
     inputs:
+      artifact:
+        description: Release Mac only (version:sha256). Leave empty for a manual run.
+        type: string
+        default: ''
       audit:
         description: Check the Mac signatures and notarization even if current. Never publish.
         type: boolean
         default: false
-  push:
-    branches: [main]
-    paths: [.github/workflows/mirror.yml]
 
 permissions: {}
 concurrency: mountnow-release
@@ -34,6 +33,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           AUDIT: ${{ inputs.audit }}
+          ARTIFACT: ${{ inputs.artifact }}
         shell: bash
         run: |
           set -euo pipefail
@@ -50,6 +50,9 @@ jobs:
           const match = buttons[0]?.[0].match(/\bhref="\/mtp-mountnow\/download\/MTP-MountNow-Test-(\d+\.\d+\.\d+)-arm64\.(dmg|zip)"/);
           if (buttons.length !== 1 || !match) throw Error('Review the public trial download format');
           const [,version,format] = match;
+          const pin = process.env.ARTIFACT;
+          if (pin && (format !== 'dmg' || pin.split(':')[0] !== version || !/^[\d.]+:[a-f0-9]{64}$/.test(pin)))
+            throw Error('Website does not match the requested release');
           const previous = latest.tag_name;
           const dmg = latest.assets.find(a => a.name === 'MTP-MountNow.dmg');
           const zip = latest.assets.find(a => a.name === 'MTP-MountNow.zip');
@@ -66,9 +69,8 @@ jobs:
           if (migrate && latest.immutable) throw Error('Cannot add a DMG to an immutable release');
           if (!change && !migrate && process.env.AUDIT !== 'true') {
             console.log('Already up to date. No Mac or upload needed.');
-            if (process.env.GITHUB_EVENT_NAME !== 'schedule') {
-              fs.appendFileSync(process.env.GITHUB_OUTPUT, 'current=' + version + '\nformat=' + format + '\ndigest=' + digest + '\n');
-            }
+            if (pin && pin !== version + ':' + digest.slice(7)) throw Error('Release checksum differs from the Mac');
+            fs.appendFileSync(process.env.GITHUB_OUTPUT, 'current=' + version + '\nformat=' + format + '\ndigest=' + digest + '\n');
           } else {
             for (const [k,v] of Object.entries({version,format,migrate,previous,digest})) {
               fs.appendFileSync(process.env.GITHUB_OUTPUT, k + '=' + v + '\n');
@@ -107,11 +109,13 @@ jobs:
           DIGEST: ${{ needs.check.outputs.digest }}
           FORMAT: ${{ needs.check.outputs.format }}
           MIGRATE: ${{ needs.check.outputs.migrate }}
+          ARTIFACT: ${{ inputs.artifact }}
         shell: bash
         run: |
           set -euo pipefail
           curl -fsS --retry 3 --retry-all-errors --retry-max-time 120 --max-time 90 --max-filesize 104857600 "https://desisn.com/mtp-mountnow/download/MTP-MountNow-Test-$VERSION-arm64.$FORMAT" -o "trial.$FORMAT"
           sha=$(shasum -a 256 "trial.$FORMAT" | cut -d' ' -f1)
+          if [[ -n "$ARTIFACT" ]]; then test "$ARTIFACT" = "$VERSION:$sha"; fi
           requirement='anchor apple generic and certificate leaf[subject.OU] = "KF5J95ZBAP" and certificate leaf[field.1.2.840.113635.100.6.1.13] exists'
           if [[ "$FORMAT" == dmg ]]; then
             codesign --verify --strict -R="$requirement and identifier \"local.mtp-mac.app.pair-test.disk-image\"" trial.dmg
