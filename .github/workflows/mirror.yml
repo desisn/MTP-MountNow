@@ -1,8 +1,13 @@
 name: Sync download from desisn.com
 on:
   schedule:
-    - cron: '13,43 * * * *'
+    - cron: '37 4 * * *'
   workflow_dispatch:
+    inputs:
+      audit:
+        description: Check the Mac signatures and notarization even if current. Never publish.
+        type: boolean
+        default: false
   push:
     branches: [main]
     paths: [.github/workflows/mirror.yml]
@@ -28,11 +33,15 @@ jobs:
         id: site
         env:
           GH_TOKEN: ${{ github.token }}
+          AUDIT: ${{ inputs.audit }}
         shell: bash
         run: |
           set -euo pipefail
-          curl -fsS --retry 2 --max-time 30 https://desisn.com/mtp-mountnow/en/ -o page.html
-          gh api "repos/$GITHUB_REPOSITORY/releases/latest" > latest.json
+          # Retry read-only requests, never blindly repeat a release creation or upload.
+          get=(curl -fsS --retry 3 --retry-all-errors --retry-max-time 75 --max-time 25)
+          "${get[@]}" https://desisn.com/mtp-mountnow/en/ -o page.html
+          "${get[@]}" -H "Authorization: Bearer $GH_TOKEN" \
+            "https://api.github.com/repos/$GITHUB_REPOSITORY/releases/latest" -o latest.json
           node <<'JS'
           const fs = require('node:fs');
           const latest = require('./latest.json');
@@ -55,19 +64,37 @@ jobs:
           if (format === 'zip' && (dmg || change)) throw Error('New releases must be disk images');
           const migrate = !change && !dmg && format === 'dmg';
           if (migrate && latest.immutable) throw Error('Cannot add a DMG to an immutable release');
-          if (!change && !migrate && process.env.GITHUB_EVENT_NAME === 'schedule') {
-            console.log('Already up to date.');
+          if (!change && !migrate && process.env.AUDIT !== 'true') {
+            console.log('Already up to date. No Mac or upload needed.');
+            if (process.env.GITHUB_EVENT_NAME !== 'schedule') {
+              fs.appendFileSync(process.env.GITHUB_OUTPUT, 'current=' + version + '\nformat=' + format + '\ndigest=' + digest + '\n');
+            }
           } else {
             for (const [k,v] of Object.entries({version,format,migrate,previous,digest})) {
               fs.appendFileSync(process.env.GITHUB_OUTPUT, k + '=' + v + '\n');
             }
           }
           JS
+      - name: Compare both current downloads on demand
+        if: steps.site.outputs.current != ''
+        env:
+          VERSION: ${{ steps.site.outputs.current }}
+          FORMAT: ${{ steps.site.outputs.format }}
+          DIGEST: ${{ steps.site.outputs.digest }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          get=(curl -fsS --retry 3 --retry-all-errors --retry-max-time 75 --max-time 45 --max-filesize 104857600)
+          "${get[@]}" "https://desisn.com/mtp-mountnow/download/MTP-MountNow-Test-$VERSION-arm64.$FORMAT" -o site
+          echo "${DIGEST#sha256:}  site" | sha256sum --check
+          "${get[@]}" -L --proto-redir '=https' "https://github.com/$GITHUB_REPOSITORY/releases/latest/download/MTP-MountNow.$FORMAT" -o mirror
+          cmp site mirror
 
   verify:
     needs: check
     if: needs.check.outputs.version != ''
-    runs-on: macos-26
+    # Inspect the arm64 bundle without launching it. Avoid the overloaded arm64 queue.
+    runs-on: macos-26-intel
     timeout-minutes: 10
     outputs:
       sha: ${{ steps.validate.outputs.sha }}
@@ -83,7 +110,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          curl -fsS --retry 2 --max-time 90 --max-filesize 104857600 "https://desisn.com/mtp-mountnow/download/MTP-MountNow-Test-$VERSION-arm64.$FORMAT" -o "trial.$FORMAT"
+          curl -fsS --retry 3 --retry-all-errors --retry-max-time 120 --max-time 90 --max-filesize 104857600 "https://desisn.com/mtp-mountnow/download/MTP-MountNow-Test-$VERSION-arm64.$FORMAT" -o "trial.$FORMAT"
           sha=$(shasum -a 256 "trial.$FORMAT" | cut -d' ' -f1)
           requirement='anchor apple generic and certificate leaf[subject.OU] = "KF5J95ZBAP" and certificate leaf[field.1.2.840.113635.100.6.1.13] exists'
           if [[ "$FORMAT" == dmg ]]; then
@@ -129,7 +156,7 @@ jobs:
 
   publish:
     needs: [check, verify]
-    if: needs.verify.outputs.sha != '' && needs.check.outputs.format == 'dmg'
+    if: inputs.audit != true && needs.verify.outputs.sha != '' && needs.check.outputs.format == 'dmg'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -142,7 +169,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          curl -fsS --retry 2 --max-time 90 --max-filesize 104857600 "https://desisn.com/mtp-mountnow/download/MTP-MountNow-Test-$VERSION-arm64.dmg" -o MTP-MountNow.dmg
+          curl -fsS --retry 3 --retry-all-errors --retry-max-time 120 --max-time 90 --max-filesize 104857600 "https://desisn.com/mtp-mountnow/download/MTP-MountNow-Test-$VERSION-arm64.dmg" -o MTP-MountNow.dmg
           echo "$SHA  MTP-MountNow.dmg" | sha256sum --check
       - name: Publish only after GitHub confirms the uploaded checksum
         env:
