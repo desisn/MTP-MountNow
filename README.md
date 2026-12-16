@@ -4,7 +4,20 @@ Your Android phone appears as a drive in Finder. Browse photo thumbnails, press 
 
 **[Download MTP MountNow for Mac](https://github.com/desisn/MTP-MountNow/releases/latest/download/MTP-MountNow.zip)** · [Website and help](https://desisn.com/mtp-mountnow/)
 
-Free for 30 days on Macs with an Apple chip (M1 or newer) and macOS 15.4 or later. This test version doesn’t accept paid keys.
+Try it free for 30 days. This test version doesn’t accept paid keys.
+
+[![A phone in Finder. Click to try opening a photo and copying it to your Mac.](finder.svg)](https://desisn.com/mtp-mountnow/#demo)
+
+[Try it in your browser](https://desisn.com/mtp-mountnow/#demo) · No phone or installation needed.
+
+## System requirements
+
+- Mac with an Apple chip (M1 or newer) and macOS 15.4 or later.
+- Android phone, tablet or compatible camera with USB file transfer (MTP).
+- USB cable that transfers data, not just power.
+- Internet access to start the trial. File transfers work offline.
+
+## Get started
 
 1. Open the ZIP. Drag **MTP MountNow Test** to **Applications** and open it.
 2. Connect your phone by USB. Unlock it and choose **File Transfer**. Tap **Allow** if asked.
