@@ -67,7 +67,7 @@ jobs:
   verify:
     needs: check
     if: needs.check.outputs.version != ''
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 10
     outputs:
       sha: ${{ steps.validate.outputs.sha }}
@@ -158,9 +158,11 @@ jobs:
           title="MTP MountNow $VERSION · Free 30-day trial"
           notes="**[Download MTP MountNow for Mac](https://github.com/$GH_REPO/releases/download/$tag/MTP-MountNow.dmg)**
 
-          Open the DMG and drag **MTP MountNow Test** to **Applications**.
+          For Macs with an Apple chip (M1 or newer) and macOS 15.4 or later. This test version doesn’t accept paid keys.
 
-          This test version doesn’t accept paid keys. [Setup and help](https://desisn.com/mtp-mountnow/)"
+          Open the DMG. Drag **MTP MountNow Test** to **Applications**, then open it from there. Connect your phone by USB, unlock it and choose **File Transfer**. Look for your phone under **Locations** in Finder.
+
+          [Setup and help](https://desisn.com/mtp-mountnow/)"
           test "$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name)" = "$PREVIOUS"
           if [[ "$MIGRATE" == true ]]; then
             test "$tag" = "$PREVIOUS"
