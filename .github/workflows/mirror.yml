@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
     inputs:
       artifact:
-        description: Release Mac only (version:sha256). Leave empty for a manual run.
+        description: Release Mac pin (version:DMG_SHA256:MANIFEST_SHA256). Leave empty for a read-only check.
         type: string
         default: ''
       audit:
@@ -23,6 +23,7 @@ jobs:
       contents: read
     outputs:
       version: ${{ steps.site.outputs.version }}
+      filename: ${{ steps.site.outputs.filename }}
       format: ${{ steps.site.outputs.format }}
       migrate: ${{ steps.site.outputs.migrate }}
       previous: ${{ steps.site.outputs.previous }}
@@ -47,11 +48,11 @@ jobs:
           const latest = require('./latest.json');
           const html = fs.readFileSync('page.html', 'utf8');
           const buttons = [...html.matchAll(/<a\b[^>]*\bclass="[^"]*\btry-trial\b[^"]*"[^>]*>/g)];
-          const match = buttons[0]?.[0].match(/\bhref="\/mtp-mountnow\/download\/MTP-MountNow-Test-(\d+\.\d+\.\d+)-arm64\.(dmg|zip)"/);
+          const match = buttons[0]?.[0].match(/\bhref="\/mtp-mountnow\/download\/(MTP-MountNow-(Test-)?(\d+\.\d+\.\d+)-arm64\.(dmg|zip))"/);
           if (buttons.length !== 1 || !match) throw Error('Review the public trial download format');
-          const [,version,format] = match;
+          const [,filename,test,version,format] = match;
           const pin = process.env.ARTIFACT;
-          if (pin && (format !== 'dmg' || pin.split(':')[0] !== version || !/^[\d.]+:[a-f0-9]{64}$/.test(pin)))
+          if (pin && (format !== 'dmg' || pin.split(':')[0] !== version || !/^[\d.]+:[a-f0-9]{64}(:[a-f0-9]{64})?$/.test(pin)))
             throw Error('Website does not match the requested release');
           const previous = latest.tag_name;
           const dmg = latest.assets.find(a => a.name === 'MTP-MountNow.dmg');
@@ -66,10 +67,22 @@ jobs:
           if (change < 0) throw Error('Refusing to downgrade the GitHub release');
           if (format === 'zip' && (dmg || change)) throw Error('New releases must be disk images');
           const migrate = !change && !dmg && format === 'dmg';
+          if (!test && (format !== 'dmg' || migrate || (change && !pin && process.env.AUDIT !== 'true')))
+            throw Error('Commercial releases need a new DMG pinned by the release Mac');
+          const stem = filename.replace(/-arm64\.dmg$/, '');
+          if ((change || migrate) && process.env.AUDIT !== 'true' && !pin?.split(':')[2])
+            throw Error('New releases require a pinned LGPL manifest');
+          if (pin?.split(':')[2]) {
+            for (const suffix of ['-LGPL-arm64.zip', '-OPEN-SOURCE.txt']) {
+              if (!html.includes('href="/mtp-mountnow/download/' + stem + suffix + '"'))
+                throw Error('Missing matching LGPL link: ' + suffix);
+            }
+          }
+          fs.appendFileSync(process.env.GITHUB_OUTPUT, 'filename=' + filename + '\n');
           if (migrate && latest.immutable) throw Error('Cannot add a DMG to an immutable release');
           if (!change && !migrate && process.env.AUDIT !== 'true') {
             console.log('Already up to date. No Mac or upload needed.');
-            if (pin && pin !== version + ':' + digest.slice(7)) throw Error('Release checksum differs from the Mac');
+            if (pin && pin.split(':')[1] !== digest.slice(7)) throw Error('Release checksum differs from the Mac');
             fs.appendFileSync(process.env.GITHUB_OUTPUT, 'current=' + version + '\nformat=' + format + '\ndigest=' + digest + '\n');
           } else {
             for (const [k,v] of Object.entries({version,format,migrate,previous,digest})) {
@@ -81,13 +94,14 @@ jobs:
         if: steps.site.outputs.current != ''
         env:
           VERSION: ${{ steps.site.outputs.current }}
+          FILENAME: ${{ steps.site.outputs.filename }}
           FORMAT: ${{ steps.site.outputs.format }}
           DIGEST: ${{ steps.site.outputs.digest }}
         shell: bash
         run: |
           set -euo pipefail
           get=(curl -fsS --retry 3 --retry-all-errors --retry-max-time 75 --max-time 45 --max-filesize 104857600)
-          "${get[@]}" "https://desisn.com/mtp-mountnow/download/MTP-MountNow-Test-$VERSION-arm64.$FORMAT" -o site
+          "${get[@]}" "https://desisn.com/mtp-mountnow/download/$FILENAME" -o site
           echo "${DIGEST#sha256:}  site" | sha256sum --check
           "${get[@]}" -L --proto-redir '=https' "https://github.com/$GITHUB_REPOSITORY/releases/latest/download/MTP-MountNow.$FORMAT" -o mirror
           cmp site mirror
@@ -100,11 +114,14 @@ jobs:
     timeout-minutes: 10
     outputs:
       sha: ${{ steps.validate.outputs.sha }}
+      notice: ${{ steps.validate.outputs.notice }}
     steps:
       - name: Check the Mac app without running it
         id: validate
         env:
           VERSION: ${{ needs.check.outputs.version }}
+          FILENAME: ${{ needs.check.outputs.filename }}
+          LIVE_ISSUER: ${{ vars.MOUNTNOW_ISSUER_PUBLIC_KEY }}
           PREVIOUS: ${{ needs.check.outputs.previous }}
           DIGEST: ${{ needs.check.outputs.digest }}
           FORMAT: ${{ needs.check.outputs.format }}
@@ -113,38 +130,62 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          curl -fsS --retry 3 --retry-all-errors --retry-max-time 120 --max-time 90 --max-filesize 104857600 "https://desisn.com/mtp-mountnow/download/MTP-MountNow-Test-$VERSION-arm64.$FORMAT" -o "trial.$FORMAT"
+          curl -fsS --retry 3 --retry-all-errors --retry-max-time 120 --max-time 90 --max-filesize 104857600 "https://desisn.com/mtp-mountnow/download/$FILENAME" -o "trial.$FORMAT"
           sha=$(shasum -a 256 "trial.$FORMAT" | cut -d' ' -f1)
-          if [[ -n "$ARTIFACT" ]]; then test "$ARTIFACT" = "$VERSION:$sha"; fi
+          if [[ -n "$ARTIFACT" ]]; then test "$(cut -d: -f1,2 <<< "$ARTIFACT")" = "$VERSION:$sha"; fi
           requirement='anchor apple generic and certificate leaf[subject.OU] = "KF5J95ZBAP" and certificate leaf[field.1.2.840.113635.100.6.1.13] exists'
+          if [[ "$FILENAME" == MTP-MountNow-Test-* ]]; then
+            name='MTP MountNow Test'
+            bundle=local.mtp-mac.app.pair-test
+            mode=test
+            api=https://license.desisn.com/beta
+          else
+            name='MTP MountNow'
+            bundle=local.mtp-mac.app
+            mode=live
+            api=https://desisn.com/mtp-mountnow/api
+            [[ "$LIVE_ISSUER" =~ ^[A-Za-z0-9_-]{43}$ ]]
+          fi
           if [[ "$FORMAT" == dmg ]]; then
-            codesign --verify --strict -R="$requirement and identifier \"local.mtp-mac.app.pair-test.disk-image\"" trial.dmg
+            codesign --verify --strict -R="$requirement and identifier \"$bundle.disk-image\"" trial.dmg
             xcrun stapler validate trial.dmg
             hdiutil verify trial.dmg
             mkdir unpacked
             hdiutil attach -readonly -nobrowse -noautoopen -mountpoint "$PWD/unpacked" trial.dmg
             trap 'hdiutil detach "$PWD/unpacked"' EXIT
             test "$(readlink unpacked/Applications)" = /Applications
-            test "$(LC_ALL=C ls -1 unpacked)" = "$(printf 'Applications\nMTP MountNow Test.app')"
+            test "$(LC_ALL=C ls -1 unpacked)" = "$(printf 'Applications\n%s.app' "$name")"
           else
             test "sha256:$sha" = "$DIGEST"
             ditto -x -k trial.zip unpacked
             test "$(ls -A unpacked)" = 'MTP MountNow Test.app'
           fi
-          app="unpacked/MTP MountNow Test.app"
+          app="unpacked/$name.app"
           helper="$app/Contents/Helpers/mtp-webdav"
           test ! -L "$app"
           test ! -L "$helper"
-          codesign --verify --deep --strict -R="$requirement and identifier \"local.mtp-mac.app.pair-test\"" "$app"
-          codesign --verify --strict -R="$requirement and identifier \"local.mtp-mac.app.pair-test.helper\"" "$helper"
+          codesign --verify --deep --strict -R="$requirement and identifier \"$bundle\"" "$app"
+          codesign --verify --strict -R="$requirement and identifier \"$bundle.helper\"" "$helper"
           test "$(lipo -archs "$helper")" = arm64
           xcrun stapler validate "$app"
           info="$app/Contents/Info.plist"
-          test "$(plutil -extract CFBundleIdentifier raw "$info")" = local.mtp-mac.app.pair-test
+          test "$(plutil -extract CFBundleIdentifier raw "$info")" = "$bundle"
           test "$(plutil -extract CFBundleShortVersionString raw "$info")" = "$VERSION"
-          test "$(plutil -extract MountNowLicenseMode raw "$info")" = test
-          test "$(plutil -extract MountNowLicenseAPI raw "$info")" = https://license.desisn.com/beta
-          test "$(lipo -archs "$app/Contents/MacOS/MTP MountNow Test")" = arm64
+          test "$(plutil -extract MountNowLicenseMode raw "$info")" = "$mode"
+          test "$(plutil -extract MountNowLicenseAPI raw "$info")" = "$api"
+          if [[ "$ARTIFACT" == *:*:* ]]; then
+            test -s "$app/Contents/Resources/AFT-LICENSE.txt"
+            test -s "$app/Contents/Resources/OPEN-SOURCE.txt"
+            grep -qF "https://desisn.com/mtp-mountnow/download/${FILENAME%-arm64.dmg}-LGPL-arm64.zip" "$app/Contents/Resources/OPEN-SOURCE.txt"
+            shasum -a 256 "$app/Contents/Resources/OPEN-SOURCE.txt" | cut -d' ' -f1 | sed 's/^/notice=/' >> "$GITHUB_OUTPUT"
+          fi
+          test ! -e "$app/Contents/Resources/TestServer.cer"
+          if [[ "$mode" == live ]]; then
+            test "$(plutil -extract MountNowLicensePublicKey raw "$info")" = "$LIVE_ISSUER"
+            previous_issuer=$(plutil -extract MountNowPreviousIssuer raw "$info")
+            [[ "$previous_issuer" =~ ^[A-Za-z0-9_-]{43}$ && "$previous_issuer" != "$LIVE_ISSUER" ]]
+          fi
+          test "$(lipo -archs "$app/Contents/MacOS/$name")" = arm64
           if [[ "$MIGRATE" == true ]]; then
             # Repack the current release only if the existing notarized app is unchanged.
             curl -fsSL --retry 2 --max-time 90 --max-filesize 104857600 "https://github.com/$GITHUB_REPOSITORY/releases/download/$PREVIOUS/MTP-MountNow.zip" -o original.zip
@@ -167,14 +208,32 @@ jobs:
       contents: write
     env:
       VERSION: ${{ needs.check.outputs.version }}
+      FILENAME: ${{ needs.check.outputs.filename }}
       SHA: ${{ needs.verify.outputs.sha }}
+      NOTICE: ${{ needs.verify.outputs.notice }}
+      ARTIFACT: ${{ inputs.artifact }}
     steps:
       - name: Fetch the verified bytes on a clean runner
         shell: bash
         run: |
           set -euo pipefail
-          curl -fsS --retry 3 --retry-all-errors --retry-max-time 120 --max-time 90 --max-filesize 104857600 "https://desisn.com/mtp-mountnow/download/MTP-MountNow-Test-$VERSION-arm64.dmg" -o MTP-MountNow.dmg
+          curl -fsS --retry 3 --retry-all-errors --retry-max-time 120 --max-time 90 --max-filesize 104857600 "https://desisn.com/mtp-mountnow/download/$FILENAME" -o MTP-MountNow.dmg
           echo "$SHA  MTP-MountNow.dmg" | sha256sum --check
+          stem="${FILENAME%-arm64.dmg}"
+          kit="$stem-LGPL-arm64.zip"
+          notice="$stem-OPEN-SOURCE.txt"
+          sums="$stem-SHA256SUMS"
+          test "$ARTIFACT" = "$VERSION:$SHA:${ARTIFACT##*:}"
+          for file in "$sums" "$notice" "$kit"; do
+            curl -fsS --retry 3 --retry-all-errors --max-time 60 --max-filesize 33554432 "https://desisn.com/mtp-mountnow/download/$file" -o "$file"
+          done
+          echo "${ARTIFACT##*:}  $sums" | sha256sum --check
+          echo "$NOTICE  $notice" | sha256sum --check
+          # Never interpret a downloaded list of filenames as commands or paths.
+          sha256sum "$kit" "$notice" > expected
+          printf '%s  %s\n' "$SHA" "$FILENAME" >> expected
+          cmp expected "$sums"
+          unzip -tq "$kit"
       - name: Publish only after GitHub confirms the uploaded checksum
         env:
           GH_TOKEN: ${{ github.token }}
@@ -186,14 +245,27 @@ jobs:
         run: |
           set -euo pipefail
           tag="v$VERSION"
+          stem="${FILENAME%-arm64.dmg}"
+          kit="$stem-LGPL-arm64.zip"
+          notice="$stem-OPEN-SOURCE.txt"
+          sums="$stem-SHA256SUMS"
+          base="https://github.com/$GH_REPO/releases/download/$tag"
           title="MTP MountNow $VERSION · Free 30-day trial"
+          name='MTP MountNow'
+          license='Try it free for 30 days or enter your personal license key.'
+          if [[ "$FILENAME" == MTP-MountNow-Test-* ]]; then
+            name='MTP MountNow Test'
+            license='This test version doesn’t accept paid keys.'
+          fi
           notes="**[Download MTP MountNow for Mac](https://github.com/$GH_REPO/releases/download/$tag/MTP-MountNow.dmg)**
 
-          For Macs with an Apple chip (M1 or newer) and macOS 15.4 or later. This test version doesn’t accept paid keys.
+          For Macs with an Apple chip (M1 or newer) and macOS 15.4 or later. $license
 
-          Open the DMG. Drag **MTP MountNow Test** to **Applications**, then open it from there. Connect your phone by USB, unlock it and choose **File Transfer**. Look for your phone under **Locations** in Finder.
+          Open the DMG. Drag **$name** to **Applications**, then open it from there. Connect your phone by USB, unlock it and choose **File Transfer**. Look for your phone under **Locations** in Finder.
 
-          [Setup and help](https://desisn.com/mtp-mountnow/)"
+          [Setup and help](https://desisn.com/mtp-mountnow/)
+
+          **Open source:** modified libmtp-ng (LGPL 2.1). [License and notices]($base/$notice) · [Source and relinking files for $VERSION]($base/$kit) · [Checksums]($base/$sums)"
           test "$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name)" = "$PREVIOUS"
           if [[ "$MIGRATE" == true ]]; then
             test "$tag" = "$PREVIOUS"
@@ -202,7 +274,7 @@ jobs:
               .tag_name == $tag and (.immutable != true) and (.assets | length == 1) and
               .assets[0].name == "MTP-MountNow.zip" and .assets[0].digest == $digest'
             # Never overwrite or remove a working download during the transition.
-            gh release upload "$tag" MTP-MountNow.dmg
+            gh release upload "$tag" "$kit" "$notice" "$sums" MTP-MountNow.dmg
             gh api "$api" | jq -e --arg tag "$tag" --arg hash "sha256:$SHA" '
               .tag_name == $tag and any(.assets[]; .name == "MTP-MountNow.dmg" and .digest == $hash)'
             gh release edit "$tag" --notes "$notes"
@@ -217,14 +289,27 @@ jobs:
             jq -e --arg tag "$tag" --arg commit "$GITHUB_SHA" '
               .draft and .author.login == "github-actions[bot]" and
               .tag_name == $tag and .target_commitish == $commit' draft.json
-            if jq -e '.assets | length == 0' draft.json; then
-              gh release upload "$tag" MTP-MountNow.dmg
-            fi
-            gh api "$api" | jq -e --arg hash "sha256:$SHA" '
-              .draft and (.assets | length == 1) and .assets[0].name == "MTP-MountNow.dmg" and
-              .assets[0].digest == $hash'
+            files=(MTP-MountNow.dmg "$kit" "$notice" "$sums")
+            for file in "${files[@]}"; do
+              hash="sha256:$(sha256sum "$file" | cut -d' ' -f1)"
+              if jq -e --arg file "$file" 'any(.assets[]; .name == $file)' draft.json >/dev/null; then
+                jq -e --arg file "$file" --arg hash "$hash" 'any(.assets[]; .name == $file and .digest == $hash)' draft.json
+              else
+                gh release upload "$tag" "$file"
+              fi
+            done
+            gh api "$api" > uploaded.json
+            jq -e --arg body "$notes" '.draft and (.body | gsub("\r"; "")) == $body and (.assets | length == 4)' uploaded.json
+            for file in "${files[@]}"; do
+              hash="sha256:$(sha256sum "$file" | cut -d' ' -f1)"
+              jq -e --arg file "$file" --arg hash "$hash" 'any(.assets[]; .name == $file and .digest == $hash)' uploaded.json
+            done
             test "$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name)" = "$PREVIOUS"
             gh release edit "$tag" --draft=false --latest
           fi
           curl -fsSL --retry 3 --max-time 90 "https://github.com/$GH_REPO/releases/latest/download/MTP-MountNow.dmg" -o published.dmg
           cmp published.dmg MTP-MountNow.dmg
+          for file in "$kit" "$notice" "$sums"; do
+            curl -fsSL --proto-redir '=https' --retry 3 --max-time 60 --max-filesize 33554432 "$base/$file" -o published
+            cmp published "$file"
+          done
