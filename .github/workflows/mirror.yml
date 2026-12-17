@@ -48,7 +48,7 @@ jobs:
           const latest = require('./latest.json');
           const html = fs.readFileSync('page.html', 'utf8');
           const buttons = [...html.matchAll(/<a\b[^>]*\bclass="[^"]*\btry-trial\b[^"]*"[^>]*>/g)];
-          const match = buttons[0]?.[0].match(/\bhref="\/mtp-mountnow\/download\/(MTP-MountNow-(Test-)?(\d+\.\d+\.\d+)-arm64\.(dmg|zip))"/);
+          const match = buttons[0]?.[0].match(/\bhref="\/mtp-mountnow\/download\/(MTP-MountNow-(Trial-|Test-)?(\d+\.\d+\.\d+)-arm64\.(dmg|zip))"/);
           if (buttons.length !== 1 || !match) throw Error('Review the public trial download format');
           const [,filename,test,version,format] = match;
           const pin = process.env.ARTIFACT;
@@ -134,13 +134,13 @@ jobs:
           sha=$(shasum -a 256 "trial.$FORMAT" | cut -d' ' -f1)
           if [[ -n "$ARTIFACT" ]]; then test "$(cut -d: -f1,2 <<< "$ARTIFACT")" = "$VERSION:$sha"; fi
           requirement='anchor apple generic and certificate leaf[subject.OU] = "KF5J95ZBAP" and certificate leaf[field.1.2.840.113635.100.6.1.13] exists'
-          if [[ "$FILENAME" == MTP-MountNow-Test-* ]]; then
-            name='MTP MountNow Test'
+          name='MTP MountNow'
+          if [[ "$FILENAME" == MTP-MountNow-Trial-* || "$FILENAME" == MTP-MountNow-Test-* ]]; then
+            if [[ "$FILENAME" == MTP-MountNow-Test-* ]]; then name='MTP MountNow Test'; fi
             bundle=local.mtp-mac.app.pair-test
             mode=test
             api=https://license.desisn.com/beta
           else
-            name='MTP MountNow'
             bundle=local.mtp-mac.app
             mode=live
             api=https://desisn.com/mtp-mountnow/api
@@ -169,6 +169,12 @@ jobs:
           test "$(lipo -archs "$helper")" = arm64
           xcrun stapler validate "$app"
           info="$app/Contents/Info.plist"
+          for field in CFBundleDisplayName CFBundleName CFBundleExecutable; do
+            test "$(plutil -extract "$field" raw "$info")" = "$name"
+          done
+          if [[ "$mode" == test ]]; then
+            test "$(plutil -extract MountNowLicensePublicKey raw "$info")" = "9hklPrW-yUtcWIX92M4Z3M-ukB2wO2XjLqN4G0LaCJE"
+          fi
           test "$(plutil -extract CFBundleIdentifier raw "$info")" = "$bundle"
           test "$(plutil -extract CFBundleShortVersionString raw "$info")" = "$VERSION"
           test "$(plutil -extract MountNowLicenseMode raw "$info")" = "$mode"
@@ -253,9 +259,9 @@ jobs:
           title="MTP MountNow $VERSION · Free 30-day trial"
           name='MTP MountNow'
           license='Try it free for 30 days or enter your personal license key.'
-          if [[ "$FILENAME" == MTP-MountNow-Test-* ]]; then
-            name='MTP MountNow Test'
-            license='This test version doesn’t accept paid keys.'
+          if [[ "$FILENAME" == MTP-MountNow-Trial-* || "$FILENAME" == MTP-MountNow-Test-* ]]; then
+            if [[ "$FILENAME" == MTP-MountNow-Test-* ]]; then name='MTP MountNow Test'; fi
+            license='Paid license keys aren’t supported yet.'
           fi
           notes="**[Download MTP MountNow for Mac](https://github.com/$GH_REPO/releases/download/$tag/MTP-MountNow.dmg)**
 
